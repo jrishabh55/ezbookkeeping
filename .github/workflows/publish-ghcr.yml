@@ -69,3 +69,18 @@ jobs:
             -t "$IMAGE:${{ github.ref_name }}-${{ github.sha }}" \
             "$IMAGE:${{ github.ref_name }}-amd64" \
             "$IMAGE:${{ github.ref_name }}-arm64"
+
+  deploy:
+    needs: manifest
+    runs-on: ubuntu-latest
+    steps:
+      # The app's own Dokploy deploy webhook (it can only redeploy this app); with no image info in the body,
+      # Dokploy pulls the configured image tag. Cloudflare in front of Dokploy rejects non-browser user agents.
+      - name: Redeploy on Dokploy
+        env:
+          DOKPLOY_DEPLOY_WEBHOOK: ${{ secrets.DOKPLOY_DEPLOY_WEBHOOK }}
+        run: |
+          curl -fsS -X POST "$DOKPLOY_DEPLOY_WEBHOOK" \
+            -H "Content-Type: application/json" \
+            -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36" \
+            -d '{}'
