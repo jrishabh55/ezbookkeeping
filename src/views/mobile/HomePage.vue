@@ -266,6 +266,13 @@ function reloadOverviewData(force: boolean): Promise<unknown>[] {
         }));
     }
 
+    promises.push(overviewStore.loadWidgetData({
+        force: force,
+        layout: layout.value,
+        amounts: !!requirements[OverviewWidgetDataRequirement.WidgetAmounts],
+        statistics: !!requirements[OverviewWidgetDataRequirement.WidgetCategoryStatistics]
+    }));
+
     return promises;
 }
 
