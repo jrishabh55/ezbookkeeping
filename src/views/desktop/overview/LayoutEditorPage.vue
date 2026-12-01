@@ -227,6 +227,13 @@ function reload(force: boolean): void {
         }));
     }
 
+    promises.push(overviewStore.loadWidgetData({
+        force: force,
+        layout: draftLayout.value,
+        amounts: !!requirements[OverviewWidgetDataRequirement.WidgetAmounts],
+        statistics: !!requirements[OverviewWidgetDataRequirement.WidgetCategoryStatistics]
+    }));
+
     Promise.all(promises).then(() => {
         loadingOverview.value = false;
 
