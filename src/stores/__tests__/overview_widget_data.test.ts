@@ -4,9 +4,12 @@ import moment from 'moment-timezone';
 
 import { useUserStore } from '@/stores/user.ts';
 import { useOverviewStore } from '@/stores/overview.ts';
+import { useAccountsStore } from '@/stores/account.ts';
+import { useTransactionCategoriesStore } from '@/stores/transactionCategory.ts';
 
 import { EMPTY_USER_BASIC_INFO } from '@/models/user.ts';
-import type { OverviewWidgetAmountsQuery, OverviewWidgetStatisticsQuery } from '@/core/overview_layout.ts';
+import { type OverviewLayoutBase, type OverviewWidgetAmountsQuery, type OverviewWidgetStatisticsQuery, OverviewWidgetType } from '@/core/overview_layout.ts';
+import { DateRange } from '@/core/datetime.ts';
 
 import services from '@/lib/services.ts';
 
@@ -50,6 +53,19 @@ describe('overview store widget data', () => {
     afterEach(() => {
         vi.restoreAllMocks();
         moment.tz.setDefault();
+    });
+
+    it('builds and loads the query of a fiscal year period widget from the layout', async () => {
+        const store = useOverviewStore();
+        vi.spyOn(useAccountsStore(), 'loadAllAccounts').mockResolvedValue([]);
+        vi.spyOn(useTransactionCategoriesStore(), 'loadAllCategories').mockResolvedValue({});
+        const spy = mockAmounts();
+        const layout = { widgets: [{ id: 'fy', type: OverviewWidgetType.PeriodIncomeExpense, x: 0, y: 0, w: 3, h: 3, settings: { dateRange: DateRange.ThisFiscalYear.type } }] } as unknown as OverviewLayoutBase;
+
+        await store.loadWidgetData({ force: false, layout, amounts: true, statistics: true });
+
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(store.getWidgetAmountsQuery('fy')?.ranges.map(r => r.name)).toEqual(['current']);
     });
 
     it('shares one request between widgets with equal queries', async () => {

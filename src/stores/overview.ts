@@ -13,7 +13,7 @@ import { type StartEndTime, type WritableStartEndTime, DateRange} from '@/core/d
 import { TimezoneTypeForStatistics } from '@/core/timezone.ts';
 import { KeywordMatchMode } from '@/core/text.ts';
 import { TransactionType } from '@/core/transaction.ts';
-import type { OverviewRecentTransactionsQuery, OverviewWidgetAmountsQuery, OverviewWidgetStatisticsQuery, OverviewTransactionListFilter } from '@/core/overview_layout.ts';
+import type { OverviewLayoutBase, OverviewRecentTransactionsQuery, OverviewWidgetAmountsQuery, OverviewWidgetStatisticsQuery, OverviewTransactionListFilter } from '@/core/overview_layout.ts';
 
 import { KnownErrorCode } from '@/consts/api.ts';
 
@@ -67,6 +67,7 @@ import {
 import { getFinalAccountIdsByFilteredAccountIds } from '@/lib/account.ts';
 import { getFinalCategoryIdsByFilteredCategoryIds } from '@/lib/category.ts';
 import { getWidgetQueryCacheKey, getWidgetLinkIncludeIds, mergeTagFilters } from '@/lib/overview_widget_query.ts';
+import { type OverviewWidgetQueryContext, getOverviewWidgetAmountsQueries, getOverviewWidgetStatisticsQueries } from '@/lib/overview_layout.ts';
 import services, { type ApiResponsePromise } from '@/lib/services.ts';
 import logger from '@/lib/logger.ts';
 
@@ -585,6 +586,37 @@ export const useOverviewStore = defineStore('overview', () => {
                 });
             });
         })).then(() => undefined);
+    }
+
+    // widgets with their own query (widget filters, fiscal year ranges) load after accounts and categories, which the filters need
+    function loadWidgetData({ force, layout, amounts, statistics }: { force: boolean, layout: OverviewLayoutBase, amounts: boolean, statistics: boolean }): Promise<unknown> {
+        if (!amounts && !statistics) {
+            return Promise.resolve();
+        }
+
+        return Promise.all([
+            accountsStore.loadAllAccounts({ force: false }),
+            transactionCategoriesStore.loadAllCategories({ force: false })
+        ]).then(() => {
+            const ctx: OverviewWidgetQueryContext = {
+                allAccountIds: [...keys(accountsStore.allAccountsMap)],
+                allCategoryIds: [...keys(transactionCategoriesStore.allTransactionCategoriesMap)],
+                homeFilter: {
+                    excludeAccountIds: objectFieldWithValueToArrayItem(settingsStore.appSettings.overviewAccountFilterInHomePage, true),
+                    excludeCategoryIds: objectFieldWithValueToArrayItem(settingsStore.appSettings.overviewTransactionCategoryFilterInHomePage, true),
+                    tagFilter: settingsStore.appSettings.overviewTransactionTagFilterInHomePage
+                },
+                todayLastUnixTime: transactionDataRange.value.today.endTime,
+                firstDayOfWeek: userStore.currentUserFirstDayOfWeek,
+                fiscalYearStart: userStore.currentUserFiscalYearStart,
+                monthRanges: transactionDataRange.value
+            };
+
+            return Promise.all([
+                amounts ? loadWidgetAmounts({ force, queries: getOverviewWidgetAmountsQueries(layout, ctx) }) : undefined,
+                statistics ? loadWidgetCategoryStatistics({ force, queries: getOverviewWidgetStatisticsQueries(layout, ctx) }) : undefined
+            ]);
+        });
     }
 
     function getWidgetAmountsQuery(widgetId: string): OverviewWidgetAmountsQuery | undefined {
@@ -1168,6 +1200,7 @@ export const useOverviewStore = defineStore('overview', () => {
         loadTransactionUnreconciledCounts,
         loadTransactionCategoryStatistics,
         loadWidgetAmounts,
+        loadWidgetData,
         getWidgetAmounts,
         getWidgetAmountsQuery,
         loadWidgetCategoryStatistics,
