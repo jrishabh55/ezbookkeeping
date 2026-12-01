@@ -40,6 +40,12 @@ const SHARED_OVERVIEW_DATE_RANGE_TYPES: number[] = [
     DateRange.ThisYear.type
 ];
 
+// fiscal year periods read as "This FY" / "Last FY" with a "2026-2027" footer
+const FISCAL_YEAR_PERIOD_TITLES: Record<number, string> = {
+    [DateRange.ThisFiscalYear.type]: 'This FY',
+    [DateRange.LastFiscalYear.type]: 'Last FY'
+};
+
 export function usePeriodStatisticsWidgetBase(props: CommonPeriodStatisticsWidgetProps) {
     const {
         tt,
@@ -89,7 +95,7 @@ export function usePeriodStatisticsWidgetBase(props: CommonPeriodStatisticsWidge
     });
 
     const currentOverviewItem = computed<TransactionOverviewDataItem | undefined>(() => getOverviewItem(props.dateType));
-    const currentPeriodTitle = computed<string>(() => tt(isInteger(props.dateType) ? (DateRange.valueOf(props.dateType)?.name ?? 'Unknown') : 'Unknown'));
+    const currentPeriodTitle = computed<string>(() => getPeriodTitle(props.dateType));
     const currentDisplayDateTime = computed<string>(() => getDisplayDateTime(props.dateType));
 
     const currentIncomeAmount = computed<BigDecimal>(() => currentOverviewItem.value?.incomeAmount ?? BIG_DECIMAL_ZERO);
@@ -161,12 +167,26 @@ export function usePeriodStatisticsWidgetBase(props: CommonPeriodStatisticsWidge
         }
     }
 
+    function getPeriodTitle(dateType: number | undefined): string {
+        if (!isInteger(dateType)) {
+            return tt('Unknown');
+        }
+
+        return tt(FISCAL_YEAR_PERIOD_TITLES[dateType] ?? DateRange.valueOf(dateType)?.name ?? 'Unknown');
+    }
+
     function getDisplayDateTime(dateType: number | undefined): string {
         if (isInteger(dateType) && !SHARED_OVERVIEW_DATE_RANGE_TYPES.includes(dateType)) {
             const range = getWidgetRange(dateType);
 
             if (!range) {
                 return '';
+            }
+
+            if (FISCAL_YEAR_PERIOD_TITLES[dateType]) {
+                const startYear = formatDateTimeToGregorianLikeLongYear(parseDateTimeFromUnixTime(range.startTime));
+                const endYear = formatDateTimeToGregorianLikeLongYear(parseDateTimeFromUnixTime(range.endTime));
+                return startYear === endYear ? startYear : `${startYear}-${endYear}`;
             }
 
             return formatRange(formatDateTimeToLongDate(parseDateTimeFromUnixTime(range.startTime)), formatDateTimeToLongDate(parseDateTimeFromUnixTime(range.endTime)));
@@ -225,6 +245,7 @@ export function usePeriodStatisticsWidgetBase(props: CommonPeriodStatisticsWidge
         currentDetailsUrl,
         // functions
         getOverviewItem,
+        getPeriodTitle,
         getDisplayDateTime,
         getDetailsUrl,
         getDisplayAmount,

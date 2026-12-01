@@ -9,7 +9,7 @@
             <template #title>
                 <div class="padding-top-half">
                     <span v-if="loading">{{ period.skeletonTitle }}</span>
-                    <span v-else-if="!loading">{{ tt(period.dateRange.name) }}</span>
+                    <span v-else-if="!loading">{{ getPeriodTitle(period.dateRange.type) }}</span>
                 </div>
             </template>
             <template #footer>
@@ -37,7 +37,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 
-import { useI18n } from '@/locales/helpers.ts';
 import { usePeriodStatisticsWidgetBase } from '@/views/base/overview/PeriodStatisticsWidgetBase.ts';
 
 import { DateRange } from '@/core/datetime.ts';
@@ -50,10 +49,9 @@ const props = defineProps<{
     filter?: OverviewWidgetFilter;
 }>();
 
-const { tt } = useI18n();
-
 const {
     getOverviewItem,
+    getPeriodTitle,
     getDisplayDateTime,
     getDetailsUrl,
     getDisplayIncomeAmount,
@@ -66,12 +64,12 @@ const periods = [
     { dateRange: DateRange.ThisMonth, icon: 'calendar', skeletonTitle: 'This Month', skeletonTime: 'MM/DD - MM/DD' },
     { dateRange: DateRange.LastMonth, icon: 'calendar', skeletonTitle: 'Last Month', skeletonTime: 'MM/DD/YYYY - MM/DD/YYYY' },
     { dateRange: DateRange.ThisYear, icon: 'square_stack_3d_up', skeletonTitle: 'This Year', skeletonTime: 'YYYY' },
-    { dateRange: DateRange.ThisFiscalYear, icon: 'square_stack_3d_up', skeletonTitle: 'This Fiscal Year', skeletonTime: 'MM/DD/YYYY - MM/DD/YYYY' },
-    { dateRange: DateRange.LastFiscalYear, icon: 'square_stack_3d_up', skeletonTitle: 'Last Fiscal Year', skeletonTime: 'MM/DD/YYYY - MM/DD/YYYY' }
+    { dateRange: DateRange.ThisFiscalYear, icon: 'square_stack_3d_up', skeletonTitle: 'This FY', skeletonTime: 'YYYY-YYYY' },
+    { dateRange: DateRange.LastFiscalYear, icon: 'square_stack_3d_up', skeletonTitle: 'Last FY', skeletonTime: 'YYYY-YYYY' }
 ];
 
 // with no date range selected the widget shows the four periods it has always shown
-const defaultPeriodTypes: number[] = [DateRange.Today.type, DateRange.ThisWeek.type, DateRange.ThisMonth.type, DateRange.ThisYear.type];
+const defaultPeriodTypes: number[] = [DateRange.Today.type, DateRange.ThisWeek.type, DateRange.ThisMonth.type, DateRange.ThisFiscalYear.type];
 
 const displayedPeriods = computed(() => periods.filter(period => props.dateRanges && props.dateRanges.length ? props.dateRanges.includes(period.dateRange.type) : defaultPeriodTypes.includes(period.dateRange.type)));
 </script>

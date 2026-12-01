@@ -8,7 +8,7 @@
                     <template v-for="definition in DESKTOP_OVERVIEW_WIDGET_DEFINITIONS">
                         <v-list-item :key="definition.type" :title="tt(definition.name)"
                                      :subtitle="`${definition.defaultWidth} × ${definition.defaultHeight}`"
-                                     v-if="definition"
+                                     v-if="definition && definition.type !== OverviewWidgetType.KeyFigure"
                                      @click="select(definition.type)">
                             <template #append>
                                 <v-icon :icon="mdiPlus" />
@@ -26,13 +26,14 @@ import { ref } from 'vue';
 
 import { useI18n } from '@/locales/helpers.ts';
 
-import { type OverviewWidgetType } from '@/core/overview_layout.ts';
+import { OverviewWidgetType } from '@/core/overview_layout.ts';
 import { DESKTOP_OVERVIEW_WIDGET_DEFINITIONS } from '@/consts/overview_layout.ts';
 
 import {
     mdiPlus
 } from '@mdi/js';
 
+// ponytail: Key Figure has no widget component yet, so it stays out of the add menu until it does
 const { tt } = useI18n();
 
 let resolveFunc: ((type: OverviewWidgetType) => void) | null = null;
