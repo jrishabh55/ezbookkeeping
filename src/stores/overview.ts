@@ -13,7 +13,7 @@ import { type StartEndTime, type WritableStartEndTime, DateRange} from '@/core/d
 import { TimezoneTypeForStatistics } from '@/core/timezone.ts';
 import { KeywordMatchMode } from '@/core/text.ts';
 import { TransactionType } from '@/core/transaction.ts';
-import type { OverviewRecentTransactionsQuery } from '@/core/overview_layout.ts';
+import type { OverviewRecentTransactionsQuery, OverviewWidgetAmountsQuery, OverviewWidgetStatisticsQuery, OverviewTransactionListFilter } from '@/core/overview_layout.ts';
 
 import { KnownErrorCode } from '@/consts/api.ts';
 
@@ -23,6 +23,8 @@ import type {
     TransactionInfoPageWrapperResponse,
     TransactionUnreconciledCountItem,
     TransactionAmountsResponse,
+    TransactionAmountsResponseItem,
+    TransactionOverviewDataItem,
     TransactionOverviewData,
     TransactionStatisticResponse,
     TransactionStatisticAssetTrendsResponseItem,
@@ -64,6 +66,7 @@ import {
 
 import { getFinalAccountIdsByFilteredAccountIds } from '@/lib/account.ts';
 import { getFinalCategoryIdsByFilteredCategoryIds } from '@/lib/category.ts';
+import { getWidgetQueryCacheKey, getWidgetLinkIncludeIds, mergeTagFilters } from '@/lib/overview_widget_query.ts';
 import services, { type ApiResponsePromise } from '@/lib/services.ts';
 import logger from '@/lib/logger.ts';
 
@@ -147,6 +150,9 @@ export const useOverviewStore = defineStore('overview', () => {
     // dataRequirements pipeline (e.g. the forecast summary widget) can watch this to know when to refetch.
     const dashboardReloadCount = ref<number>(0);
 
+    // whether the dashboard being shown is Home; widgets on other dashboards ignore the Home-wide filters
+    const activeDashboardIsHome = ref<boolean>(true);
+
     const transactionDataRange = ref<TransactionDataRange>(getTransactionDateRange());
 
     const transactionOverviewOptions = ref<TransactionOverviewOptions>({
@@ -170,6 +176,59 @@ export const useOverviewStore = defineStore('overview', () => {
     const currentMonthTransactionsStateInvalid = ref<boolean>(true);
     const transactionDailyAmountsData = ref<TransactionDailyAmountsResponseItem[]>([]);
     const transactionDailyAmountsStateInvalid = ref<boolean>(true);
+    const widgetQueryKeys = ref<Record<string, string>>({});
+    let widgetAmountsRequestToken = 0;
+    let widgetStatisticsRequestToken = 0;
+    let widgetInvalidationCount = 0;
+    const widgetAmountsQueries = ref<Record<string, OverviewWidgetAmountsQuery>>({});
+    const widgetAmountsData = ref<Record<string, TransactionAmountsResponse>>({});
+    const widgetAmountsStateInvalid = ref<Record<string, boolean>>({});
+    const widgetStatisticsQueryKeys = ref<Record<string, string>>({});
+    const widgetStatisticsQueries = ref<Record<string, OverviewWidgetStatisticsQuery>>({});
+    const widgetStatisticsData = ref<Record<string, TransactionStatisticResponse>>({});
+    const widgetStatisticsStateInvalid = ref<Record<string, boolean>>({});
+
+    function toOverviewDataItem(item: TransactionAmountsResponseItem): TransactionOverviewDataItem {
+        const defaultCurrency = userStore.currentUserDefaultCurrency;
+
+        let totalIncomeAmount = BIG_DECIMAL_ZERO;
+        let totalExpenseAmount = BIG_DECIMAL_ZERO;
+        let hasUnCalculatedTotalIncome = false;
+        let hasUnCalculatedTotalExpense = false;
+
+        if (item.amounts) {
+            for (const amount of item.amounts) {
+                if (amount.currency !== defaultCurrency) {
+                    const incomeAmount = exchangeRatesStore.getExchangedAmount(parseBigDecimal(amount.incomeAmount), amount.currency, defaultCurrency);
+                    const expenseAmount = exchangeRatesStore.getExchangedAmount(parseBigDecimal(amount.expenseAmount), amount.currency, defaultCurrency);
+
+                    if (incomeAmount) {
+                        totalIncomeAmount = totalIncomeAmount.add(incomeAmount.truncate());
+                    } else {
+                        hasUnCalculatedTotalIncome = true;
+                    }
+
+                    if (expenseAmount) {
+                        totalExpenseAmount = totalExpenseAmount.add(expenseAmount.truncate());
+                    } else {
+                        hasUnCalculatedTotalExpense = true;
+                    }
+                } else {
+                    totalIncomeAmount = totalIncomeAmount.add(parseBigDecimal(amount.incomeAmount));
+                    totalExpenseAmount = totalExpenseAmount.add(parseBigDecimal(amount.expenseAmount));
+                }
+            }
+        }
+
+        return {
+            valid: true,
+            incomeAmount: totalIncomeAmount,
+            expenseAmount: totalExpenseAmount,
+            incompleteIncomeAmount: hasUnCalculatedTotalIncome,
+            incompleteExpenseAmount: hasUnCalculatedTotalExpense,
+            amounts: item.amounts || []
+        };
+    }
 
     const transactionOverview = computed<TransactionOverviewData>(() => {
         const overviewData = transactionOverviewData.value;
@@ -187,7 +246,6 @@ export const useOverviewStore = defineStore('overview', () => {
         }
 
         const finalOverviewData: TransactionOverviewData = {};
-        const defaultCurrency = userStore.currentUserDefaultCurrency;
 
         ALL_TRANSACTION_AMOUNTS_REQUEST_TYPE.forEach(field => {
             const item = overviewData[field];
@@ -196,43 +254,7 @@ export const useOverviewStore = defineStore('overview', () => {
                 return;
             }
 
-            let totalIncomeAmount = BIG_DECIMAL_ZERO;
-            let totalExpenseAmount = BIG_DECIMAL_ZERO;
-            let hasUnCalculatedTotalIncome = false;
-            let hasUnCalculatedTotalExpense = false;
-
-            if (item.amounts) {
-                for (const amount of item.amounts) {
-                    if (amount.currency !== defaultCurrency) {
-                        const incomeAmount = exchangeRatesStore.getExchangedAmount(parseBigDecimal(amount.incomeAmount), amount.currency, defaultCurrency);
-                        const expenseAmount = exchangeRatesStore.getExchangedAmount(parseBigDecimal(amount.expenseAmount), amount.currency, defaultCurrency);
-
-                        if (incomeAmount) {
-                            totalIncomeAmount = totalIncomeAmount.add(incomeAmount.truncate());
-                        } else {
-                            hasUnCalculatedTotalIncome = true;
-                        }
-
-                        if (expenseAmount) {
-                            totalExpenseAmount = totalExpenseAmount.add(expenseAmount.truncate());
-                        } else {
-                            hasUnCalculatedTotalExpense = true;
-                        }
-                    } else {
-                        totalIncomeAmount = totalIncomeAmount.add(parseBigDecimal(amount.incomeAmount));
-                        totalExpenseAmount = totalExpenseAmount.add(parseBigDecimal(amount.expenseAmount));
-                    }
-                }
-            }
-
-            finalOverviewData[field] = {
-                valid: true,
-                incomeAmount: totalIncomeAmount,
-                expenseAmount: totalExpenseAmount,
-                incompleteIncomeAmount: hasUnCalculatedTotalIncome,
-                incompleteExpenseAmount: hasUnCalculatedTotalExpense,
-                amounts: item.amounts || []
-            };
+            finalOverviewData[field] = toOverviewDataItem(item);
         });
 
         return finalOverviewData;
@@ -303,6 +325,7 @@ export const useOverviewStore = defineStore('overview', () => {
     }
 
     function updateTransactionOverviewInvalidState(invalidState: boolean): void {
+        widgetInvalidationCount++;
         transactionOverviewStateInvalid.value = invalidState;
         transactionUnreconciledCountsStateInvalid.value = invalidState;
 
@@ -318,6 +341,14 @@ export const useOverviewStore = defineStore('overview', () => {
 
         currentMonthTransactionsStateInvalid.value = invalidState;
         transactionDailyAmountsStateInvalid.value = invalidState;
+
+        for (const key of keys(widgetAmountsData.value)) {
+            widgetAmountsStateInvalid.value[key] = invalidState;
+        }
+
+        for (const key of keys(widgetStatisticsData.value)) {
+            widgetStatisticsStateInvalid.value[key] = invalidState;
+        }
     }
 
     function resetTransactionOverview(): void {
@@ -340,6 +371,14 @@ export const useOverviewStore = defineStore('overview', () => {
         currentMonthTransactionsStateInvalid.value = true;
         transactionDailyAmountsData.value = [];
         transactionDailyAmountsStateInvalid.value = true;
+        widgetQueryKeys.value = {};
+        widgetAmountsQueries.value = {};
+        widgetAmountsData.value = {};
+        widgetAmountsStateInvalid.value = {};
+        widgetStatisticsQueryKeys.value = {};
+        widgetStatisticsQueries.value = {};
+        widgetStatisticsData.value = {};
+        widgetStatisticsStateInvalid.value = {};
     }
 
     function loadTransactionOverview({ force, months }: { force: boolean, months?: number }): Promise<TransactionAmountsResponse> {
@@ -471,6 +510,194 @@ export const useOverviewStore = defineStore('overview', () => {
                 }
             });
         });
+    }
+
+    function loadWidgetAmounts({ force, queries }: { force: boolean, queries: Record<string, OverviewWidgetAmountsQuery> }): Promise<void> {
+        const newQueryKeys: Record<string, string> = {};
+        const queryByKey: Record<string, OverviewWidgetAmountsQuery> = {};
+
+        for (const [widgetId, query] of entries(queries)) {
+            const cacheKey = getWidgetQueryCacheKey(query);
+            newQueryKeys[widgetId] = cacheKey;
+            queryByKey[cacheKey] = query;
+        }
+
+        const requestedKeys = keys(queryByKey);
+        const newData: Record<string, TransactionAmountsResponse> = {};
+        const newInvalid: Record<string, boolean> = {};
+        const keysToLoad: string[] = [];
+
+        for (const cacheKey of requestedKeys) {
+            if (!force && !widgetAmountsStateInvalid.value[cacheKey] && widgetAmountsData.value[cacheKey]) {
+                newData[cacheKey] = widgetAmountsData.value[cacheKey]!;
+                newInvalid[cacheKey] = false;
+            } else {
+                keysToLoad.push(cacheKey);
+            }
+        }
+
+        const requestToken = ++widgetAmountsRequestToken;
+        const invalidationCount = widgetInvalidationCount;
+        widgetQueryKeys.value = newQueryKeys;
+        widgetAmountsQueries.value = { ...queries };
+        widgetAmountsData.value = newData;
+        widgetAmountsStateInvalid.value = newInvalid;
+
+        if (!keysToLoad.length) {
+            return Promise.resolve();
+        }
+
+        const useTransactionTimezone = settingsStore.appSettings.timezoneUsedForStatisticsInHomePage === TimezoneTypeForStatistics.TransactionTimezone.type;
+
+        return Promise.all(keysToLoad.map(cacheKey => {
+            const query = queryByKey[cacheKey]!;
+
+            return new Promise<void>((resolve, reject) => {
+                services.getTransactionAmountsByRanges(query.ranges, query.excludeAccountIds, query.excludeCategoryIds, query.tagFilter, useTransactionTimezone).then(response => {
+                    const data = response.data;
+
+                    if (!data || !data.success || !data.result) {
+                        reject({ message: 'Unable to retrieve transaction overview' });
+                        return;
+                    }
+
+                    // A newer call replaced the maps, so this response is stale
+                    if (requestToken !== widgetAmountsRequestToken) {
+                        resolve();
+                        return;
+                    }
+
+                    widgetAmountsData.value[cacheKey] = data.result;
+
+                    widgetAmountsStateInvalid.value[cacheKey] = invalidationCount !== widgetInvalidationCount;
+
+                    resolve();
+                }).catch(error => {
+                    logger.error('failed to load widget amounts', error);
+
+                    if (error.response && error.response.data && error.response.data.errorMessage) {
+                        reject({ error: error.response.data });
+                    } else if (!error.processed) {
+                        reject({ message: 'Unable to retrieve transaction overview' });
+                    } else {
+                        reject(error);
+                    }
+                });
+            });
+        })).then(() => undefined);
+    }
+
+    function getWidgetAmountsQuery(widgetId: string): OverviewWidgetAmountsQuery | undefined {
+        return widgetAmountsQueries.value[widgetId];
+    }
+
+    function getWidgetAmounts(widgetId: string): Record<string, TransactionOverviewDataItem> | undefined {
+        const cacheKey = widgetQueryKeys.value[widgetId];
+        const data = cacheKey ? widgetAmountsData.value[cacheKey] as Record<string, TransactionAmountsResponseItem> | undefined : undefined;
+
+        if (!data) {
+            return undefined;
+        }
+
+        const ret: Record<string, TransactionOverviewDataItem> = {};
+
+        for (const [name, item] of entries(data)) {
+            if (item) {
+                ret[name] = toOverviewDataItem(item);
+            }
+        }
+
+        return ret;
+    }
+
+    function loadWidgetCategoryStatistics({ force, queries }: { force: boolean, queries: Record<string, OverviewWidgetStatisticsQuery> }): Promise<void> {
+        const newQueryKeys: Record<string, string> = {};
+        const queryByKey: Record<string, OverviewWidgetStatisticsQuery> = {};
+
+        for (const [widgetId, query] of entries(queries)) {
+            const cacheKey = getWidgetQueryCacheKey(query);
+            newQueryKeys[widgetId] = cacheKey;
+            queryByKey[cacheKey] = query;
+        }
+
+        const newData: Record<string, TransactionStatisticResponse> = {};
+        const newInvalid: Record<string, boolean> = {};
+        const keysToLoad: string[] = [];
+
+        for (const cacheKey of keys(queryByKey)) {
+            if (!force && !widgetStatisticsStateInvalid.value[cacheKey] && widgetStatisticsData.value[cacheKey]) {
+                newData[cacheKey] = widgetStatisticsData.value[cacheKey]!;
+                newInvalid[cacheKey] = false;
+            } else {
+                keysToLoad.push(cacheKey);
+            }
+        }
+
+        const requestToken = ++widgetStatisticsRequestToken;
+        const invalidationCount = widgetInvalidationCount;
+        widgetStatisticsQueryKeys.value = newQueryKeys;
+        widgetStatisticsQueries.value = { ...queries };
+        widgetStatisticsData.value = newData;
+        widgetStatisticsStateInvalid.value = newInvalid;
+
+        if (!keysToLoad.length) {
+            return Promise.resolve();
+        }
+
+        const useTransactionTimezone = settingsStore.appSettings.timezoneUsedForStatisticsInHomePage === TimezoneTypeForStatistics.TransactionTimezone.type;
+
+        return Promise.all(keysToLoad.map(cacheKey => {
+            const query = queryByKey[cacheKey]!;
+
+            return new Promise<void>((resolve, reject) => {
+                services.getTransactionStatistics({
+                    startTime: query.startTime,
+                    endTime: query.endTime,
+                    tagFilter: query.tagFilter,
+                    keyword: '',
+                    matchMode: KeywordMatchMode.Default.type,
+                    useTransactionTimezone: useTransactionTimezone
+                }).then(response => {
+                    const data = response.data;
+
+                    if (!data || !data.success || !data.result) {
+                        reject({ message: 'Unable to retrieve transaction statistics' });
+                        return;
+                    }
+
+                    // A newer call replaced the maps, so this response is stale
+                    if (requestToken !== widgetStatisticsRequestToken) {
+                        resolve();
+                        return;
+                    }
+
+                    widgetStatisticsData.value[cacheKey] = data.result;
+
+                    widgetStatisticsStateInvalid.value[cacheKey] = invalidationCount !== widgetInvalidationCount;
+
+                    resolve();
+                }).catch(error => {
+                    logger.error('failed to retrieve widget transaction statistics', error);
+
+                    if (error.response && error.response.data && error.response.data.errorMessage) {
+                        reject({ error: error.response.data });
+                    } else if (!error.processed) {
+                        reject({ message: 'Unable to retrieve transaction statistics' });
+                    } else {
+                        reject(error);
+                    }
+                });
+            });
+        })).then(() => undefined);
+    }
+
+    function getWidgetCategoryStatisticsQuery(widgetId: string): OverviewWidgetStatisticsQuery | undefined {
+        return widgetStatisticsQueries.value[widgetId];
+    }
+
+    function getWidgetCategoryStatistics(widgetId: string): TransactionStatisticResponse | undefined {
+        const cacheKey = widgetStatisticsQueryKeys.value[widgetId];
+        return cacheKey ? widgetStatisticsData.value[cacheKey] : undefined;
     }
 
     function loadTransactionCategoryStatistics({ force, dateType }: { force: boolean, dateType: number }): Promise<TransactionStatisticResponse> {
@@ -858,8 +1085,9 @@ export const useOverviewStore = defineStore('overview', () => {
         return recentTransactions.value[cacheKey] ?? [];
     }
 
-    function getTransactionListPageParams({ type, dateType, minTime, maxTime, categoryIds }: { type?: TransactionType, dateType?: number, minTime?: number, maxTime?: number, categoryIds?: string[] }): string {
+    function getTransactionListPageParams({ type, dateType, minTime, maxTime, categoryIds, filter }: { type?: TransactionType, dateType?: number, minTime?: number, maxTime?: number, categoryIds?: string[], filter?: OverviewTransactionListFilter }): string {
         const querys: string[] = [];
+        const useHomeFilters = !filter || !filter.ignoreHomeFilters;
 
         if (isDefined(type)) {
             querys.push('type=' + type);
@@ -879,18 +1107,35 @@ export const useOverviewStore = defineStore('overview', () => {
             }
         }
 
+        const excludedCategories = settingsStore.appSettings.overviewTransactionCategoryFilterInHomePage;
+        const excludedAccounts = settingsStore.appSettings.overviewAccountFilterInHomePage;
+        const filterCategoryIds = filter ? getWidgetLinkIncludeIds(filter.categoryIds, keys(transactionCategoriesStore.allTransactionCategoriesMap), id => {
+            const category = transactionCategoriesStore.allTransactionCategoriesMap[id];
+            return useHomeFilters && (!!excludedCategories[id] || (!!category && category.parentId !== '0' && !!excludedCategories[category.parentId]));
+        }) : [];
+        const filterAccountIds = filter ? getWidgetLinkIncludeIds(filter.accountIds, keys(accountsStore.allAccountsMap), id => {
+            const account = accountsStore.allAccountsMap[id];
+            return useHomeFilters && (!!excludedAccounts[id] || (!!account && account.parentId !== '0' && !!excludedAccounts[account.parentId]));
+        }) : [];
+
         if (categoryIds && categoryIds.length > 0) {
             querys.push('categoryIds=' + categoryIds.join(','));
-        } else if (!isObjectEmpty(settingsStore.appSettings.overviewTransactionCategoryFilterInHomePage)) {
+        } else if (filterCategoryIds.length > 0) {
+            querys.push('categoryIds=' + filterCategoryIds.join(','));
+        } else if (useHomeFilters && !isObjectEmpty(settingsStore.appSettings.overviewTransactionCategoryFilterInHomePage)) {
             querys.push('categoryIds=' + getFinalCategoryIdsByFilteredCategoryIds(transactionCategoriesStore.allTransactionCategoriesMap, settingsStore.appSettings.overviewTransactionCategoryFilterInHomePage));
         }
 
-        if (!isObjectEmpty(settingsStore.appSettings.overviewAccountFilterInHomePage)) {
+        if (filterAccountIds.length > 0) {
+            querys.push('accountIds=' + filterAccountIds.join(','));
+        } else if (useHomeFilters && !isObjectEmpty(settingsStore.appSettings.overviewAccountFilterInHomePage)) {
             querys.push('accountIds=' + getFinalAccountIdsByFilteredAccountIds(accountsStore.allAccountsMap, settingsStore.appSettings.overviewAccountFilterInHomePage));
         }
 
-        if (settingsStore.appSettings.overviewTransactionTagFilterInHomePage) {
-            querys.push('tagFilter=' + encodeURIComponent(settingsStore.appSettings.overviewTransactionTagFilterInHomePage));
+        const tagFilter = mergeTagFilters(useHomeFilters ? settingsStore.appSettings.overviewTransactionTagFilterInHomePage : '', filter?.tagFilter ?? '');
+
+        if (tagFilter) {
+            querys.push('tagFilter=' + encodeURIComponent(tagFilter));
         }
 
         return querys.join('&');
@@ -899,6 +1144,7 @@ export const useOverviewStore = defineStore('overview', () => {
     return {
         // states
         dashboardReloadCount,
+        activeDashboardIsHome,
         transactionDataRange,
         transactionOverviewOptions,
         transactionOverviewData,
@@ -911,6 +1157,7 @@ export const useOverviewStore = defineStore('overview', () => {
         currentMonthTransactionIncomeExpenseDailyTotalAmounts,
         currentMonthTransactionsStateInvalid,
         transactionDailyAmountsData,
+        widgetAmountsData,
         // computed states,
         transactionOverview,
         // functions
@@ -920,6 +1167,12 @@ export const useOverviewStore = defineStore('overview', () => {
         loadTransactionOverview,
         loadTransactionUnreconciledCounts,
         loadTransactionCategoryStatistics,
+        loadWidgetAmounts,
+        getWidgetAmounts,
+        getWidgetAmountsQuery,
+        loadWidgetCategoryStatistics,
+        getWidgetCategoryStatisticsQuery,
+        getWidgetCategoryStatistics,
         loadTransactionAssetTrends,
         loadRecentTransactions,
         loadCurrentMonthTransactions,
